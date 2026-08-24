@@ -132,14 +132,16 @@ impl Ogposet {
             return vec![];
         }
         let n = self.faces_in[k].len();
+        (0..n).filter(|&i| self.is_extremal(sign, k, i, |cells| cells.is_empty())).collect()
+    }
+
+    fn is_extremal(
+        &self, sign: Sign, k: usize, pos: usize, no_cofaces: impl Fn(&[usize]) -> bool,
+    ) -> bool {
         match sign {
-            // An input-boundary cell is one not yet "consumed" by any output coface.
-            Sign::Input  => (0..n).filter(|&i| self.cofaces_out[k][i].is_empty()).collect(),
-            // An output-boundary cell is one not yet "consumed" by any input coface.
-            Sign::Output => (0..n).filter(|&i| self.cofaces_in[k][i].is_empty()).collect(),
-            Sign::Both   => (0..n).filter(|&i| {
-                self.cofaces_in[k][i].is_empty() || self.cofaces_out[k][i].is_empty()
-            }).collect(),
+            Sign::Input => no_cofaces(&self.cofaces_out[k][pos]),
+            Sign::Output => no_cofaces(&self.cofaces_in[k][pos]),
+            Sign::Both => no_cofaces(&self.cofaces_in[k][pos]) || no_cofaces(&self.cofaces_out[k][pos]),
         }
     }
 
@@ -671,33 +673,56 @@ pub(super) fn closure(g: &Ogposet, seeds: &[(usize, &[usize])]) -> Vec<BitSet> {
     dc
 }
 
-/// Compute Δ^sign_k(x) for a single cell x = (dim, pos): the set of k-dimensional
-/// cells in the sign-side k-boundary of the atom cl{x}.
-///
-/// For the common case `dim == k+1`, this directly reads the face table.
-/// For `dim > k+1`, it constructs the atom via `traverse` and calls `extremal`.
+/// Compute Δ^sign_k(x), the extremal k-cells in the closure of x = (dim, pos).
 pub(super) fn signed_k_boundary_of_cell(
-    g: &Arc<Ogposet>,
+    g: &Ogposet,
     sign: Sign,
     k: usize,
     dim: usize,
     pos: usize,
 ) -> IntSet {
-    if dim <= k {
+    if dim < k {
         return vec![];
+    }
+    if dim == k {
+        return vec![pos];
     }
     if dim == k + 1 {
         return g.faces_of(sign, dim, pos);
     }
-    // General case: build the atom and extract the extremal cells at level k.
-    let seeds: IntSet = vec![pos];
-    let (atom, emb) = traverse(g, vec![(dim, seeds)], false);
-    let extremal = atom.extremal(sign, k);
-    // Map atom-local indices back to g-indices via the embedding.
-    if k < emb.map.len() {
-        intset::collect_sorted(extremal.iter().map(|&i| emb.map[k][i]))
-    } else {
-        vec![]
+    let downset = closure(g, &[(dim, &[pos])]);
+    let absent = |cofaces: &[usize]| !cofaces.iter().any(|&q| downset[k + 1].contains(q));
+    downset[k].iter().filter(|&p| g.is_extremal(sign, k, p, absent)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aux::Tag;
+    use crate::core::diagram::{CellData, Diagram};
+
+    #[test]
+    fn signed_boundaries_are_relative_to_the_cell() {
+        let point = Diagram::cell(Tag::Local("p".into()), &CellData::Zero).unwrap();
+        let globe = |name: &str, side: Diagram| {
+            let side = Arc::new(side);
+            Diagram::cell(Tag::Local(name.into()), &CellData::Boundary {
+                boundary_in: Arc::clone(&side),
+                boundary_out: side,
+            }).unwrap()
+        };
+        let disk = globe("a", globe("f", point));
+        let pair = Diagram::paste(0, &disk, &disk).unwrap();
+        let g = &pair.shape;
+
+        // The shared vertex is interior to the paste and extremal in each disk.
+        assert_eq!(signed_k_boundary_of_cell(g, Sign::Output, 0, 2, 0), vec![1]);
+        assert_eq!(signed_k_boundary_of_cell(g, Sign::Input, 0, 2, 1), vec![1]);
+        assert_eq!(signed_k_boundary_of_cell(g, Sign::Both, 0, 2, 1), vec![1, 2]);
+        for sign in [Sign::Input, Sign::Output, Sign::Both] {
+            assert_eq!(signed_k_boundary_of_cell(g, sign, 2, 2, 1), vec![1]);
+            assert!(signed_k_boundary_of_cell(g, sign, 3, 2, 1).is_empty());
+        }
     }
 }
 
