@@ -1,6 +1,6 @@
 //! Embeddings between oriented graded posets.
 //!
-//! An [`Embedding`] is an injective, dimension-preserving map of ogposets: it
+//! An [`Embedding`] is an injective, structure-preserving map of ogposets: it
 //! records both the forward map (`map`) and its partial inverse (`inv`), using
 //! [`NO_PREIMAGE`] as a sentinel for cells that have no preimage.
 
@@ -10,7 +10,7 @@ use super::ogposet::Ogposet;
 /// Sentinel value stored in `inv` when a cell has no preimage under the embedding.
 pub const NO_PREIMAGE: usize = usize::MAX;
 
-/// An injective, dimension-preserving map between two oriented graded posets.
+/// An injective, structure-preserving map between two oriented graded posets.
 ///
 /// Stores both directions so callers can look up images and preimages in O(1):
 /// - `map[d][i]` — image of cell `i` at dimension `d` in the codomain

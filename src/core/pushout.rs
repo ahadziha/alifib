@@ -131,9 +131,7 @@ pub(super) fn multi_pushout(base: &Arc<Ogposet>, spans: &[Span]) -> MultiPushout
             for p in 0..len {
                 let preimage = g_inv_d.get(p).copied().unwrap_or(NO_PREIMAGE);
                 if preimage != NO_PREIMAGE {
-                    let target_idx = f_map.get(d)
-                        .and_then(|row| row.get(preimage))
-                        .copied().unwrap_or(0);
+                    let target_idx = f_map[d][preimage];
                     inr_map[d][p] = target_idx;
                     inr_inv[d][target_idx] = p;
                 } else {
