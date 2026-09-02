@@ -326,7 +326,7 @@ fn interpret_run_auto(
 fn run_auto(scope: &Complex, initial: &Diagram) -> Result<Diagram, String> {
     let n = initial.top_dim();
     let rule_patterns = build_rule_patterns(scope, n, false)?;
-    let mut current = Diagram::normal(initial);
+    let mut current = Diagram::try_normal(initial).map_err(|e| e.to_string())?;
     let mut steps: Vec<Diagram> = Vec::new();
 
     for _ in 0..AUTO_STEP_LIMIT {

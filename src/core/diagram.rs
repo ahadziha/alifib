@@ -173,7 +173,7 @@ impl Diagram {
         } else {
             k.min(d.shape.dim as usize)
         };
-        let (shape_norm, emb) = ogposet::boundary_traverse(og_sign, effective_k, &d.shape);
+        let (shape_norm, emb) = ogposet::boundary_traverse(og_sign, effective_k, &d.shape)?;
         let pulled_labels = pullback_labels(d, &emb);
         // `boundary_traverse` clamps to `effective_k`; history must do the same or the
         // returned diagram is malformed in release builds when callers pass k > top_dim.
@@ -194,7 +194,7 @@ impl Diagram {
         boundary_diag: &Diagram,
     ) -> Result<Vec<usize>, Error> {
         let ek = if parent.shape.dim < 0 { 0 } else { k.min(parent.shape.dim as usize) };
-        let (_, bd_emb) = ogposet::boundary_traverse(sign.as_ogposet_sign(), ek, &parent.shape);
+        let (_, bd_emb) = ogposet::boundary_traverse(sign.as_ogposet_sign(), ek, &parent.shape)?;
         let iso = ogposet::find_isomorphism(&boundary_diag.shape, &bd_emb.dom)?;
 
         let iso_fwd = iso.map.get(ek).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -211,12 +211,16 @@ impl Diagram {
 
     /// Return the normalised version of this diagram (reorder cells canonically).
     pub fn normal(d: &Diagram) -> Diagram {
+        Self::try_normal(d).expect("a diagram's shape must be a molecule")
+    }
+
+    pub(crate) fn try_normal(d: &Diagram) -> Result<Diagram, Error> {
         if d.is_normal() {
-            return d.clone();
+            return Ok(d.clone());
         }
-        let (shape_norm, emb) = ogposet::normalisation(&d.shape);
+        let (shape_norm, emb) = ogposet::normalisation(&d.shape)?;
         let pulled = pullback_labels(d, &emb);
-        Diagram::make(shape_norm, pulled, d.paste_history.clone())
+        Ok(Diagram::make(shape_norm, pulled, d.paste_history.clone()))
     }
 
     /// Returns the labels at dimension `dim`, or `None` if out of range.
@@ -363,8 +367,8 @@ impl Diagram {
         }
 
         let k = u.top_dim();
-        let (bd_u, e_u) = ogposet::boundary_traverse(OgSign::Both, k, &u.shape);
-        let (bd_v, e_v) = ogposet::boundary_traverse(OgSign::Both, k, &v.shape);
+        let (bd_u, e_u) = ogposet::boundary_traverse(OgSign::Both, k, &u.shape)?;
+        let (bd_v, e_v) = ogposet::boundary_traverse(OgSign::Both, k, &v.shape)?;
 
         if !Ogposet::equal(&bd_u, &bd_v) {
             return Err(Error::new("shapes of boundaries do not match"));
@@ -384,8 +388,8 @@ impl Diagram {
 
     /// Check whether u and v can be pasted at level k.
     fn pastability(k: usize, u: &Diagram, v: &Diagram) -> Result<BoundaryMatch, Error> {
-        let (out_u, e_u) = ogposet::boundary_traverse(OgSign::Output, k.min(u.top_dim()), &u.shape);
-        let (in_v, e_v) = ogposet::boundary_traverse(OgSign::Input, k.min(v.top_dim()), &v.shape);
+        let (out_u, e_u) = ogposet::boundary_traverse(OgSign::Output, k.min(u.top_dim()), &u.shape)?;
+        let (in_v, e_v) = ogposet::boundary_traverse(OgSign::Input, k.min(v.top_dim()), &v.shape)?;
 
         if !Ogposet::equal(&out_u, &in_v) {
             return Err(Error::new("shapes of boundaries do not match"));

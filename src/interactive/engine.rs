@@ -346,7 +346,7 @@ impl RewriteEngine {
         target_diagram_name: Option<String>,
         backward: bool,
     ) -> Result<Self, String> {
-        let initial_diagram = Diagram::normal(&initial_diagram);
+        let initial_diagram = Diagram::try_normal(&initial_diagram).map_err(|e| e.to_string())?;
         if let Some(ref target) = target_diagram {
             check_parallel(&initial_diagram, target)?;
         }

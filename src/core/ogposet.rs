@@ -8,7 +8,7 @@
 //! - [`boundary_traverse`] — normalised boundary
 //! - [`normalisation`] — canonical cell ordering
 //! - [`find_isomorphism`] — decide shape isomorphism via canonical forms
-//! - [`traverse`] — general sub-ogposet traversal (drives all of the above)
+//! - [`traverse`] — input-first traversal
 
 use std::sync::Arc;
 use crate::aux::Error;
@@ -159,14 +159,11 @@ impl Ogposet {
     /// The smallest k >= -1 such that the ogposet has at most 1 maximal
     /// element of dimension > k+1.
     ///
-    /// For a pure molecule of dimension n with m top-cells, this is n-2 if
-    /// m <= 1, and n-1 if m > 1. For non-pure ogposets, maximal elements at
-    /// intermediate dimensions are counted too.
+    /// For molecules this is -1 exactly for atoms, and n-1 when there are
+    /// multiple top-dimensional cells in dimension n.
     pub(crate) fn layering_dimension(&self) -> isize {
         if self.dim < 0 { return -1; }
         let d = self.dim as usize;
-        // k = -1: count all maximal elements at dim >= 1
-        // k = j (j >= 0): count all maximal elements at dim >= j+2
         for k in -1..=(d as isize - 1) {
             let min_dim = (k + 2) as usize; // dimensions strictly > k+1
             let count: usize = (min_dim..=d)
@@ -187,8 +184,8 @@ impl Ogposet {
         (0..n).all(|k| self.maximal(k).is_empty())
     }
 
-    /// True if the ogposet is "round": the input and output interiors are disjoint
-    /// at every dimension, as required for a well-formed diagram boundary.
+    /// Test roundness of a molecule, assuming globularity. At each dimension
+    /// below the top, the input and output interiors must be disjoint.
     pub fn is_round(&self) -> bool {
         if self.dim <= 0 { return true; }
         if !self.is_pure() { return false; }
@@ -301,6 +298,8 @@ pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>,
     };
 
     let extremal_k = g.extremal(sign, k);
+    // A molecule's signed k-boundary has dimension k for k below the top.
+    debug_assert!(!extremal_k.is_empty(), "expected a k-dimensional boundary");
     for i in extremal_k {
         insert_f(k, i, &mut forward, &mut inv_dom, &mut next_idx);
     }
@@ -323,8 +322,8 @@ pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>,
         }
     }
 
-    let faces_in   = remap_adjacency(dims_b, &forward, &inv_dom, -1, &g.faces_in);
-    let faces_out  = remap_adjacency(dims_b, &forward, &inv_dom, -1, &g.faces_out);
+    let faces_in    = remap_adjacency(dims_b, &forward, &inv_dom, -1, &g.faces_in);
+    let faces_out   = remap_adjacency(dims_b, &forward, &inv_dom, -1, &g.faces_out);
     let cofaces_in  = remap_adjacency(dims_b, &forward, &inv_dom,  1, &g.cofaces_in);
     let cofaces_out = remap_adjacency(dims_b, &forward, &inv_dom,  1, &g.cofaces_out);
 
@@ -339,28 +338,19 @@ pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>,
     (sub, emb)
 }
 
-/// Traverse the sub-ogposet of `g` induced by the downward closure of `initial_stack`,
-/// enumerating cells in a canonical input-first order.
+/// Traverse the downward closure of the seed cells in input-first order.
+/// The last stack entry is the current focus. Cells are numbered in each
+/// dimension in the order they are marked.
 ///
-/// `initial_stack` is a list of `(dim, cell_set)` pairs, typically ordered from
-/// highest to lowest dimension, naming the seed cells whose entire downward closure
-/// is to be included.  Cells are emitted in the order the traversal marks them:
-/// roughly highest dimension first, and within each dimension in the order their
-/// input faces were finalised.  This ordering is the key invariant exploited by
-/// [`normalisation`] and [`boundary_traverse`].
-/// TODO: Is the comment "roughly highest dimension first" correct for an input-first traversal?
-///
-/// Set `mark_normal = true` when the resulting cell ordering is already canonical
-/// so that downstream code can skip re-normalising it.
-pub(super) fn traverse(g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, mark_normal: bool) -> (Arc<Ogposet>, Embedding) {
-    if initial_stack.is_empty() {
-        return (Arc::new(Ogposet::empty()), Embedding::empty(Arc::clone(g)));
+/// Always succeeds if `g` is a molecule and `initial_stack` is well-formed.
+/// May return `Err` otherwise.
+fn traverse(
+    g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, mark_normal: bool,
+) -> Result<(Arc<Ogposet>, Embedding), Error> {
+    if initial_stack.is_empty() || g.dim < 0 {
+        return Ok((Arc::new(Ogposet::empty()), Embedding::empty(Arc::clone(g))));
     }
-    let gd = if g.dim < 0 {
-        return (Arc::new(Ogposet::empty()), Embedding::empty(Arc::clone(g)));
-    } else {
-        g.dim as usize
-    };
+    let gd = g.dim as usize;
     let sizes_g = g.sizes();
 
     let max_dim = initial_stack.iter().map(|(d, _)| *d).max().unwrap_or(0);
@@ -417,18 +407,18 @@ pub(super) fn traverse(g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, ma
     while let Some((dim, focus)) = stack.last() {
         let dim = *dim;
         if focus.is_empty() {
-            stack.pop();
-            continue;
+            return Err(Error::new("empty traversal focus"));
+        }
+        if dim == 0 && focus.len() != 1 {
+            return Err(Error::new("expected a single point in a zero-dimensional focus"));
         }
         if focus.iter().all(|p| inv[dim][p] != NO_PREIMAGE) {
             stack.pop();
             continue;
         }
         if dim == 0 {
-            let to_mark: Vec<usize> = focus.iter().filter(|&p| inv[0][p] == NO_PREIMAGE).collect();
-            for p in to_mark {
-                do_mark(0, p, &mut map, &mut inv, &mut next_idx);
-            }
+            let point = focus.iter().next().unwrap();
+            do_mark(0, point, &mut map, &mut inv, &mut next_idx);
             stack.pop();
             continue;
         }
@@ -464,28 +454,21 @@ pub(super) fn traverse(g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, ma
             continue;
         }
 
-        // Find best candidate: the unmarked cell whose earliest-marked input face
-        // has the lowest new index, breaking ties by old cell index.
-        // TODO: If a tie is possible, is breaking it by the old cell index still intrinsic?
+        // Choose the earliest marked input face with an unmarked coface.
+        // Ties are impossible in a molecule since each such face has a unique input coface.
         let mut best: Option<(usize, usize)> = None;
-        {
-            for x in scratch_in.iter() {
-                let order = inv[dim - 1][x];
-                if order == NO_PREIMAGE { continue; }
-                if let Some(q) = g.cofaces_in[dim - 1][x].iter()
-                    .copied()
-                    .find(|&q| focus.contains(q) && inv[dim][q] == NO_PREIMAGE)
-                {
-                    let candidate = (order, q);
-                    best = Some(match best {
-                        None => candidate,
-                        Some((bo, bq)) => {
-                            if order < bo || (order == bo && q < bq) { candidate }
-                            else { (bo, bq) }
-                        }
-                    });
-                }
+        for x in scratch_in.iter() {
+            let order = inv[dim - 1][x];
+            if order == NO_PREIMAGE { continue; }
+            let mut cofaces = g.cofaces_in[dim - 1][x].iter().copied()
+                .filter(|&q| focus.contains(q));
+            let q = cofaces.next().ok_or_else(|| Error::new("missing input coface"))?;
+            if cofaces.next().is_some() {
+                return Err(Error::new("multiple input cofaces in the traversal focus"));
             }
+            if inv[dim][q] != NO_PREIMAGE { continue; }
+            if best.is_some_and(|(best_order, _)| order >= best_order) { continue; }
+            best = Some((order, q));
         }
 
         if let Some((_, q)) = best {
@@ -493,15 +476,13 @@ pub(super) fn traverse(g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, ma
             singleton.insert(q);
             stack.push((dim, singleton));
         } else {
-            // TODO: When does this branch happen?
-            let q_opt = focus.iter().find(|&p| inv[dim][p] == NO_PREIMAGE);
-            if let Some(q) = q_opt {
-                do_mark(dim, q, &mut map, &mut inv, &mut next_idx);
-                stack.last_mut().unwrap().1.remove(q);
-            } else {
-                stack.pop();
-            }
+            // A molecule always has a candidate.
+            return Err(Error::new("no traversal candidate in a proper focus"));
         }
+    }
+
+    if next_idx != map_sizes {
+        return Err(Error::new("traversal left cells unmarked"));
     }
 
     let faces_in    = remap_adjacency(map_levels, &map, &inv, -1, &g.faces_in);
@@ -515,16 +496,14 @@ pub(super) fn traverse(g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, ma
         normal: mark_normal,
     });
     let emb = Embedding::make(Arc::clone(&dom), Arc::clone(g), map, inv);
-    (dom, emb)
+    Ok((dom, emb))
 }
 
-/// Compute the normal form of `g`: reorder its cells into the canonical
-/// input-first traversal order.  Returns the normalised ogposet and the
-/// embedding that maps new indices to old ones.  Returns identity if `g` is
-/// already normal; otherwise recomputed on every call (no cache).
-pub(super) fn normalisation(g: &Arc<Ogposet>) -> (Arc<Ogposet>, Embedding) {
+/// Return a molecule in canonical input-first order and the embedding back
+/// into `g`. Successful traversal alone does not establish that `g` is a molecule.
+pub(super) fn normalisation(g: &Arc<Ogposet>) -> Result<(Arc<Ogposet>, Embedding), Error> {
     if g.is_normal() {
-        return (Arc::clone(g), Embedding::id(Arc::clone(g)));
+        return Ok((Arc::clone(g), Embedding::id(Arc::clone(g))));
     }
     let stack = build_stack_extremal(Sign::Input, g);
     traverse(g, stack, true)
@@ -550,9 +529,7 @@ fn build_stack_paste(sign: Sign, g: &Ogposet, max_dim: usize) -> Vec<(usize, Int
         .collect()
 }
 
-/// Build the traversal stack for the shared boundary of an n-cell:
-/// input-extremal cells at levels 0..d-1 plus output-extremal cells at level d-1,
-/// reversed so traversal starts from the highest dimension.
+/// Traverse the input boundary first, then the output boundary.
 fn build_stack_cell_n(g: &Ogposet) -> Vec<(usize, IntSet)> {
     if g.dim < 0 { return vec![]; }
     let d = g.dim as usize;
@@ -565,14 +542,11 @@ fn build_stack_cell_n(g: &Ogposet) -> Vec<(usize, IntSet)> {
     inputs
 }
 
-/// Compute the normalised `sign`-boundary of `g` at dimension `k`.  Recomputed
-/// on every call (no cache).
-///
-/// - `Input` / `Output`: traverses the sign-extremal cells at every level 0..=k,
-///   producing the normalised sign-side boundary sub-ogposet.
-/// - `Both`: traverses using [`build_stack_cell_n`], producing the shared boundary
-///   needed when forming an n-cell from a pair of parallel (n-1)-diagrams.
-pub(super) fn boundary_traverse(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>, Embedding) {
+/// Normalise the signed k-boundary. `Both` traverses the shared boundary
+/// used to form a cell from parallel diagrams.
+pub(super) fn boundary_traverse(
+    sign: Sign, k: usize, g: &Arc<Ogposet>,
+) -> Result<(Arc<Ogposet>, Embedding), Error> {
     let effective_k = if g.dim < 0 { 0 } else { k.min(g.dim as usize) };
     match sign {
         Sign::Input | Sign::Output => traverse(g, build_stack_paste(sign, g, effective_k), true),
@@ -594,8 +568,8 @@ pub(super) fn find_isomorphism(u: &Arc<Ogposet>, v: &Arc<Ogposet>) -> Result<Emb
     if sizes_u != sizes_v { return failure("shapes do not match"); }
     if Ogposet::equal(u, v) { return Ok(Embedding::id(Arc::clone(u))); }
 
-    let (u_norm, e_u) = normalisation(u);
-    let (v_norm, e_v) = normalisation(v);
+    let (u_norm, e_u) = normalisation(u)?;
+    let (v_norm, e_v) = normalisation(v)?;
     if !Ogposet::equal(&u_norm, &v_norm) {
         return failure("canonical forms do not match");
     }
@@ -700,6 +674,43 @@ mod tests {
     use super::*;
     use crate::aux::Tag;
     use crate::core::diagram::{CellData, Diagram};
+
+    fn graph(vertices: usize, edges: &[(usize, usize)]) -> Arc<Ogposet> {
+        let mut inputs = vec![vec![]; vertices];
+        let mut outputs = vec![vec![]; vertices];
+        for (i, &(source, target)) in edges.iter().enumerate() {
+            inputs[source].push(i);
+            outputs[target].push(i);
+        }
+        Arc::new(Ogposet::make(
+            1,
+            vec![vec![vec![]; vertices], edges.iter().map(|&(s, _)| vec![s]).collect()],
+            vec![vec![vec![]; vertices], edges.iter().map(|&(_, t)| vec![t]).collect()],
+            vec![inputs, vec![vec![]; edges.len()]],
+            vec![outputs, vec![vec![]; edges.len()]],
+        ))
+    }
+
+    #[test]
+    fn reject_ambiguous_match_candidates() {
+        let path = graph(3, &[(0, 1), (1, 2)]);
+        let two_sources = graph(3, &[(0, 2), (1, 2)]);
+        let two_input_cofaces = graph(3, &[(0, 1), (0, 2)]);
+        for candidate in [two_sources, two_input_cofaces] {
+            assert!(normalisation(&candidate).is_err());
+            assert!(find_isomorphism(&path, &candidate).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_candidate_when_traversal_stalls() {
+        // The isolated cycle has no marked input face after traversing 0 → 1.
+        let candidate = graph(4, &[(0, 1), (2, 3), (3, 2)]);
+        let error = normalisation(&candidate).unwrap_err();
+        assert_eq!(error.message, "no traversal candidate in a proper focus");
+        let error = boundary_traverse(Sign::Input, 1, &candidate).unwrap_err();
+        assert_eq!(error.message, "no traversal candidate in a proper focus");
+    }
 
     #[test]
     fn signed_boundaries_are_relative_to_the_cell() {

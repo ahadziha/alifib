@@ -85,7 +85,7 @@ impl RulePattern {
         };
         let pattern = Diagram::boundary_normal(diag_sign, n, rewrite)?;
         let (_, pattern_to_rewrite) =
-            ogposet::boundary_traverse(og_sign, n, &rewrite.shape);
+            ogposet::boundary_traverse(og_sign, n, &rewrite.shape)?;
         Ok(Self { pattern, pattern_to_rewrite, backward })
     }
 }

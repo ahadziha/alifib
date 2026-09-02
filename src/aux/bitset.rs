@@ -1,10 +1,11 @@
-//! Dense bitset for mutable scratch state in the traversal algorithm.
+//! Dense integer sets backed by packed `u64` words.
 //!
-//! [`BitSet`] stores membership for a fixed universe `0..N` in packed `u64`
-//! words.  It is used exclusively in `ogposet::traverse`, where several scratch
-//! sets are pre-allocated once and then reused across loop iterations via
-//! [`BitSet::reset`] and [`BitSet::copy_from`], avoiding per-iteration heap
-//! allocation in the hot path.
+//! [`BitSet`] stores membership for a fixed universe `0..N`. In
+//! `ogposet::traverse`, several scratch sets are pre-allocated and reused
+//! across loop iterations via [`BitSet::reset`] and [`BitSet::copy_from`],
+//! avoiding per-iteration heap allocation in the hot path.
+
+#![allow(dead_code)]
 
 /// Dense set of integers in a fixed universe `0..N`.
 ///
@@ -12,8 +13,8 @@
 /// - `bits[w]` stores membership for values `w*64 .. w*64+63`.
 /// - value `x` is in the set iff bit `(x % 64)` of `bits[x / 64]` is `1`.
 ///
-/// This is used for traversal scratch state where we need fast membership checks
-/// and cheap word-level set operations.
+/// Traversal uses these sets for fast membership checks and cheap word-level
+/// set operations.
 #[derive(Clone)]
 pub(crate) struct BitSet {
     bits:  Vec<u64>,

@@ -264,7 +264,7 @@ fn check_boundary_match(
 ) -> Result<(), Error> {
     let mapped = PartialMap::apply(f, boundary_diag)?;
     let expected = Diagram::boundary_normal(sign, k, image)?;
-    if Diagram::equal(&Diagram::normal(&mapped), &expected) {
+    if Diagram::equal(&Diagram::try_normal(&mapped)?, &expected) {
         Ok(())
     } else {
         Err(Error::new(match sign {
