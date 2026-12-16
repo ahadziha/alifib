@@ -68,7 +68,95 @@ impl Ogposet {
         cofaces_in: Vec<Vec<IntSet>>,
         cofaces_out: Vec<Vec<IntSet>>,
     ) -> Self {
-        Self { dim, faces_in, faces_out, cofaces_in, cofaces_out, normal: false }
+        let shape = Self { dim, faces_in, faces_out, cofaces_in, cofaces_out, normal: false };
+        debug_assert!(shape.structure_is_well_formed(), "constructed a malformed ogposet");
+        shape
+    }
+
+    /// Construct an ogposet from sorted signed face tables, deriving its cofaces.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn from_faces(faces_in: Vec<Vec<IntSet>>, faces_out: Vec<Vec<IntSet>>) -> Self {
+        assert_eq!(faces_in.len(), faces_out.len());
+        assert!(faces_in.iter().zip(&faces_out).all(|(input, output)| input.len() == output.len()));
+
+        let mut cofaces_in: Vec<Vec<IntSet>> = faces_in.iter().map(|row| vec![vec![]; row.len()]).collect();
+        let mut cofaces_out = cofaces_in.clone();
+        for (faces, cofaces) in [(&faces_in, &mut cofaces_in), (&faces_out, &mut cofaces_out)] {
+            for (dim, level) in faces.iter().enumerate().skip(1) {
+                for (cell, row) in level.iter().enumerate() {
+                    for &face in row {
+                        cofaces[dim - 1][face].push(cell);
+                    }
+                }
+            }
+        }
+
+        Self::make(faces_in.len() as isize - 1, faces_in, faces_out, cofaces_in, cofaces_out)
+    }
+
+    /// Check the incidence tables and verify the canonical order when marked normal.
+    pub(super) fn well_formed(&self) -> bool {
+        if !self.structure_is_well_formed() {
+            return false;
+        }
+        if !self.normal || self.dim < 0 {
+            return true;
+        }
+
+        // Traverse directly to bypass the cached normal flag.
+        let shape = Arc::new(self.clone());
+        traverse(&shape, build_stack_extremal(Sign::Input, self), false)
+            .is_ok_and(|(normal, _)| Self::equal(self, &normal))
+    }
+
+    /// Check the ranks and signed incidences independently of traversal.
+    fn structure_is_well_formed(&self) -> bool {
+        if self.dim < -1 {
+            return false;
+        }
+        let levels = usize::try_from(self.dim).map_or(0, |dim| dim + 1);
+        let tables = [&self.faces_in, &self.faces_out, &self.cofaces_in, &self.cofaces_out];
+        if tables.iter().any(|table| table.len() != levels) {
+            return false;
+        }
+        if levels == 0 {
+            return true;
+        }
+        if self.faces_in[levels - 1].is_empty() {
+            return false;
+        }
+
+        for dim in 0..levels {
+            let size = self.faces_in[dim].len();
+            if tables.iter().any(|table| table[dim].len() != size) {
+                return false;
+            }
+            for cell in 0..size {
+                let [input, output, input_cofaces, output_cofaces] =
+                    tables.map(|table| &table[dim][cell]);
+                if [input, output, input_cofaces, output_cofaces]
+                    .iter().any(|row| row.windows(2).any(|pair| pair[0] >= pair[1]))
+                    || !intset::is_disjoint(input, output)
+                    || !intset::is_disjoint(input_cofaces, output_cofaces)
+                    || (input.is_empty() && output.is_empty()) != (dim == 0)
+                    || (dim + 1 == levels && (!input_cofaces.is_empty() || !output_cofaces.is_empty()))
+                {
+                    return false;
+                }
+            }
+        }
+
+        // Check both directions of incidence between adjacent ranks, including index bounds.
+        for (faces, cofaces) in [(&self.faces_in, &self.cofaces_in), (&self.faces_out, &self.cofaces_out)] {
+            for dim in 1..levels {
+                let upper = &faces[dim];
+                let lower = &cofaces[dim - 1];
+                if !incidences_reverse(upper, lower) || !incidences_reverse(lower, upper) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The empty ogposet (dim = -1, no cells at any dimension).
@@ -229,6 +317,14 @@ impl Ogposet {
     }
 }
 
+fn incidences_reverse(rows: &[IntSet], reverse: &[IntSet]) -> bool {
+    rows.iter().enumerate().all(|(cell, row)| {
+        row.iter().all(|&other| {
+            reverse.get(other).is_some_and(|back| back.binary_search(&cell).is_ok())
+        })
+    })
+}
+
 // ---- Operations ----
 
 /// Remap a face/coface adjacency table onto a subset of cells given by an embedding.
@@ -346,6 +442,7 @@ pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>,
 fn traverse(
     g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, mark_normal: bool,
 ) -> Result<(Arc<Ogposet>, Embedding), Error> {
+    debug_assert!(g.structure_is_well_formed(), "malformed traversal input");
     if initial_stack.is_empty() || g.dim < 0 {
         return Ok((Arc::new(Ogposet::empty()), Embedding::empty(Arc::clone(g))));
     }
@@ -494,6 +591,7 @@ fn traverse(
         faces_in, faces_out, cofaces_in, cofaces_out,
         normal: mark_normal,
     });
+    debug_assert!(dom.structure_is_well_formed(), "traversal produced a malformed ogposet");
     let emb = Embedding::make(Arc::clone(&dom), Arc::clone(g), map, inv);
     Ok((dom, emb))
 }
@@ -502,6 +600,7 @@ fn traverse(
 /// into `g`. Successful traversal alone does not establish that `g` is a molecule.
 pub(super) fn normalisation(g: &Arc<Ogposet>) -> Result<(Arc<Ogposet>, Embedding), Error> {
     if g.is_normal() {
+        debug_assert!(g.well_formed(), "ogposet marked normal is malformed");
         return Ok((Arc::clone(g), Embedding::id(Arc::clone(g))));
     }
     let stack = build_stack_extremal(Sign::Input, g);
@@ -675,19 +774,50 @@ mod tests {
     use crate::core::diagram::{CellData, Diagram};
 
     fn graph(vertices: usize, edges: &[(usize, usize)]) -> Arc<Ogposet> {
-        let mut inputs = vec![vec![]; vertices];
-        let mut outputs = vec![vec![]; vertices];
-        for (i, &(source, target)) in edges.iter().enumerate() {
-            inputs[source].push(i);
-            outputs[target].push(i);
-        }
-        Arc::new(Ogposet::make(
-            1,
+        Arc::new(Ogposet::from_faces(
             vec![vec![vec![]; vertices], edges.iter().map(|&(s, _)| vec![s]).collect()],
             vec![vec![vec![]; vertices], edges.iter().map(|&(_, t)| vec![t]).collect()],
-            vec![inputs, vec![vec![]; edges.len()]],
-            vec![outputs, vec![vec![]; edges.len()]],
         ))
+    }
+
+    #[test]
+    fn from_faces_derives_sorted_cofaces() {
+        let fork = graph(3, &[(0, 1), (0, 2)]);
+        assert_eq!(fork.cofaces_in[0], vec![vec![0, 1], vec![], vec![]]);
+        assert_eq!(fork.cofaces_out[0], vec![vec![], vec![0], vec![1]]);
+        assert!(fork.well_formed());
+    }
+
+    #[test]
+    fn well_formed_checks_incidence_tables() {
+        let arrow = graph(2, &[(0, 1)]);
+        for change in [
+            (|g: &mut Ogposet| g.dim = 2) as fn(&mut Ogposet),
+            |g| g.faces_out[0].clear(),
+            |g| g.faces_in[1][0].push(0),
+            |g| g.faces_in[1][0][0] = 2,
+            |g| g.faces_out[1][0][0] = 0,
+            |g| g.cofaces_in[0][0].clear(),
+            |g| g.cofaces_in[0][1].push(0),
+        ] {
+            let mut malformed = (*arrow).clone();
+            change(&mut malformed);
+            assert!(!malformed.well_formed());
+        }
+    }
+
+    #[test]
+    fn well_formed_checks_the_normal_flag() {
+        let reversed = graph(2, &[(1, 0)]);
+        assert!(reversed.well_formed());
+        let (normal, _) = normalisation(&reversed).unwrap();
+        assert!(normal.well_formed());
+
+        for shape in [reversed, graph(3, &[(0, 1), (0, 2)])] {
+            let mut falsely_marked = (*shape).clone();
+            falsely_marked.normal = true;
+            assert!(!falsely_marked.well_formed());
+        }
     }
 
     #[test]
