@@ -640,8 +640,9 @@ fn build_stack_cell_n(g: &Ogposet) -> Vec<(usize, IntSet)> {
     inputs
 }
 
-/// Normalise the signed k-boundary. `Both` traverses the shared boundary
-/// used to form a cell from parallel diagrams.
+/// Normalise the signed k-boundary of a molecule `g`. Globularity lets us
+/// seed the traversal with the lower input boundaries of `g`.
+/// `Both` traverses the shared boundary used to form a cell from parallel diagrams.
 pub(super) fn boundary_traverse(
     sign: Sign, k: usize, g: &Arc<Ogposet>,
 ) -> Result<(Arc<Ogposet>, Embedding), Error> {
@@ -664,7 +665,11 @@ pub(super) fn find_isomorphism(u: &Arc<Ogposet>, v: &Arc<Ogposet>) -> Result<Emb
     let sizes_u = u.sizes();
     let sizes_v = v.sizes();
     if sizes_u != sizes_v { return failure("shapes do not match"); }
-    if Ogposet::equal(u, v) { return Ok(Embedding::id(Arc::clone(u))); }
+    if Ogposet::equal(u, v) {
+        let map: Vec<Vec<usize>> = sizes_u.iter().map(|&n| (0..n).collect()).collect();
+        let inv = map.clone();
+        return Ok(Embedding::make(Arc::clone(u), Arc::clone(v), map, inv));
+    }
 
     let (u_norm, e_u) = normalisation(u)?;
     let (v_norm, e_v) = normalisation(v)?;
@@ -818,6 +823,19 @@ mod tests {
             falsely_marked.normal = true;
             assert!(!falsely_marked.well_formed());
         }
+    }
+
+    #[test]
+    fn equal_table_isomorphism_has_the_requested_codomain() {
+        let u = graph(2, &[(1, 0)]);
+        let v = Arc::new((*u).clone());
+
+        let iso = find_isomorphism(&u, &v).unwrap();
+        assert!(Arc::ptr_eq(&iso.dom, &u));
+        assert!(Arc::ptr_eq(&iso.cod, &v));
+        assert_eq!(iso.map, vec![vec![0, 1], vec![0]]);
+        assert_eq!(iso.inv, iso.map);
+        assert!(iso.well_formed());
     }
 
     #[test]
