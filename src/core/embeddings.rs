@@ -171,4 +171,26 @@ mod tests {
         reversed.inv[0].swap(0, 1);
         assert!(!reversed.well_formed());
     }
+
+    #[test]
+    fn well_formed_rejects_an_omitted_signed_face() {
+        let arrow = Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 2], vec![vec![0]]],
+            vec![vec![vec![]; 2], vec![vec![1]]],
+        ));
+        let two_inputs = Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 3], vec![vec![0, 2]]],
+            vec![vec![vec![]; 3], vec![vec![1]]],
+        ));
+        assert!(arrow.well_formed());
+        assert!(two_inputs.well_formed());
+
+        let incomplete = Embedding {
+            dom: arrow,
+            cod: two_inputs,
+            map: vec![vec![0, 1], vec![0]],
+            inv: vec![vec![0, 1, NO_PREIMAGE], vec![0]],
+        };
+        assert!(!incomplete.well_formed());
+    }
 }

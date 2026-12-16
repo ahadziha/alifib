@@ -101,24 +101,9 @@ mod tests {
 
     #[test]
     fn flow_graph_two_arrow_paste() {
-        let u = Arc::new(Ogposet::make(
-            1,
-            vec![
-                vec![vec![], vec![], vec![]],
-                vec![vec![0], vec![1]],
-            ],
-            vec![
-                vec![vec![], vec![], vec![]],
-                vec![vec![1], vec![2]],
-            ],
-            vec![
-                vec![vec![0], vec![1], vec![]],
-                vec![vec![], vec![]],
-            ],
-            vec![
-                vec![vec![], vec![0], vec![1]],
-                vec![vec![], vec![]],
-            ],
+        let u = Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 3], vec![vec![0], vec![1]]],
+            vec![vec![vec![]; 3], vec![vec![1], vec![2]]],
         ));
         let (fg, node_map) = flow_graph(&u, 0);
         assert_eq!(fg.node_count(), 2, "one node per 1-cell");

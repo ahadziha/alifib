@@ -790,17 +790,17 @@ mod tests {
 
     #[test]
     fn well_formed_checks_incidence_tables() {
-        let arrow = graph(2, &[(0, 1)]);
+        let arrow_with_isolated_point = graph(3, &[(0, 1)]);
         for change in [
             (|g: &mut Ogposet| g.dim = 2) as fn(&mut Ogposet),
             |g| g.faces_out[0].clear(),
             |g| g.faces_in[1][0].push(0),
-            |g| g.faces_in[1][0][0] = 2,
+            |g| g.faces_in[1][0][0] = 3,
             |g| g.faces_out[1][0][0] = 0,
             |g| g.cofaces_in[0][0].clear(),
-            |g| g.cofaces_in[0][1].push(0),
+            |g| g.cofaces_in[0][2].push(0),
         ] {
-            let mut malformed = (*arrow).clone();
+            let mut malformed = (*arrow_with_isolated_point).clone();
             change(&mut malformed);
             assert!(!malformed.well_formed());
         }
@@ -842,10 +842,52 @@ mod tests {
     }
 
     #[test]
+    fn signed_boundaries_extract_and_normalise_the_expected_cells() {
+        // Two parallel arrows from vertex 1 to vertex 0, with a 2-cell between them.
+        let bigon = Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 2], vec![vec![1]; 2], vec![vec![0]]],
+            vec![vec![vec![]; 2], vec![vec![0]; 2], vec![vec![1]]],
+        ));
+        let reversed_arrow = graph(2, &[(1, 0)]);
+        let normal_arrow = graph(2, &[(0, 1)]);
+
+        for (sign, edge, inverse_edges) in [
+            (Sign::Input, 0, vec![0, NO_PREIMAGE]),
+            (Sign::Output, 1, vec![NO_PREIMAGE, 0]),
+        ] {
+            let (raw, inclusion) = boundary(sign, 1, &bigon);
+            assert!(inclusion.well_formed());
+            assert!(Ogposet::equal(&raw, &reversed_arrow));
+            assert_eq!(inclusion.map, vec![vec![0, 1], vec![edge]]);
+            assert_eq!(inclusion.inv, vec![vec![0, 1], inverse_edges.clone(), vec![NO_PREIMAGE]]);
+
+            let (normal, embedding) = boundary_traverse(sign, 1, &bigon).unwrap();
+            assert!(embedding.well_formed());
+            assert!(normal.is_normal());
+            assert!(Ogposet::equal(&normal, &normal_arrow));
+            assert_eq!(embedding.map, vec![vec![1, 0], vec![edge]]);
+            assert_eq!(embedding.inv, vec![vec![1, 0], inverse_edges, vec![NO_PREIMAGE]]);
+        }
+    }
+
+    #[test]
+    fn traversal_builds_a_closed_subposet_and_embedding() {
+        let chain = graph(3, &[(0, 1), (1, 2)]);
+        let (sub, embedding) = traverse(&chain, vec![(1, vec![1])], true).unwrap();
+
+        assert!(embedding.well_formed());
+        assert!(sub.is_normal());
+        assert!(Ogposet::equal(&sub, &graph(2, &[(0, 1)])));
+        assert_eq!(embedding.map, vec![vec![1, 2], vec![1]]);
+        assert_eq!(embedding.inv, vec![vec![NO_PREIMAGE, 0, 1], vec![NO_PREIMAGE, 0]]);
+    }
+
+    #[test]
     fn boundary_can_be_empty() {
         let cycle = graph(2, &[(0, 1), (1, 0)]);
         for sign in [Sign::Input, Sign::Output, Sign::Both] {
             let (shape, emb) = boundary(sign, 0, &cycle);
+            assert!(emb.well_formed());
             assert_eq!(shape.dim, -1);
             assert!(Ogposet::equal(&shape, &Ogposet::empty()));
             assert!(emb.map.is_empty());
@@ -856,15 +898,13 @@ mod tests {
     #[test]
     fn boundary_keeps_lower_dimensional_maximal_cells() {
         // Two parallel arrows with a 2-cell in each direction and an isolated vertex.
-        let g = Arc::new(Ogposet::make(
-            2,
+        let g = Arc::new(Ogposet::from_faces(
             vec![vec![vec![]; 3], vec![vec![0]; 2], vec![vec![0], vec![1]]],
             vec![vec![vec![]; 3], vec![vec![1]; 2], vec![vec![1], vec![0]]],
-            vec![vec![vec![0, 1], vec![], vec![]], vec![vec![0], vec![1]], vec![vec![]; 2]],
-            vec![vec![vec![], vec![0, 1], vec![]], vec![vec![1], vec![0]], vec![vec![]; 2]],
         ));
         for sign in [Sign::Input, Sign::Output, Sign::Both] {
             let (shape, emb) = boundary(sign, 1, &g);
+            assert!(emb.well_formed());
             assert_eq!(shape.dim, 0);
             assert!(Ogposet::equal(&shape, &Ogposet::point()));
             assert_eq!(emb.map, vec![vec![2]]);

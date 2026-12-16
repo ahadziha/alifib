@@ -284,6 +284,13 @@ fn alloc_face_arrays(base: &[Vec<IntSet>], total_sizes: &[usize]) -> Vec<Vec<Int
 mod tests {
     use super::*;
 
+    fn arrow() -> Arc<Ogposet> {
+        Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 2], vec![vec![0]]],
+            vec![vec![vec![]; 2], vec![vec![1]]],
+        ))
+    }
+
     #[test]
     fn pushout_handles_empty_bases_and_extensions() {
         let empty = Arc::new(Ogposet::empty());
@@ -303,12 +310,50 @@ mod tests {
     }
 
     #[test]
+    fn pushout_preserves_leg_order_when_the_right_side_is_larger() {
+        let left = Arc::new(Ogposet::point());
+        let right = arrow();
+        let f = Embedding::id(Arc::clone(&left));
+        let g = Embedding::make(
+            Arc::clone(&left), Arc::clone(&right), vec![vec![1]],
+            vec![vec![NO_PREIMAGE, 0], vec![NO_PREIMAGE]],
+        );
+
+        let result = pushout(&f, &g);
+
+        assert!(result.well_formed(&f, &g));
+        assert!(Ogposet::equal(&result.tip, &right));
+        assert!(Arc::ptr_eq(&result.inl.dom, &left));
+        assert!(Arc::ptr_eq(&result.inr.dom, &right));
+        assert_eq!(result.inl.map, g.map);
+        assert_eq!(result.inl.inv, g.inv);
+        assert_eq!(result.inr.map, vec![vec![0, 1], vec![0]]);
+        assert_eq!(result.inr.inv, result.inr.map);
+    }
+
+    #[test]
+    fn pushout_rejects_an_uncovered_tip_cell() {
+        let left = Arc::new(Ogposet::point());
+        let right = Arc::new(Ogposet::point());
+        let f = Embedding::empty(Arc::clone(&left));
+        let g = Embedding::empty(Arc::clone(&right));
+        let tip = Arc::new(Ogposet::from_faces(vec![vec![vec![]; 3]], vec![vec![vec![]; 3]]));
+        let inl = Embedding::make(
+            left, Arc::clone(&tip), vec![vec![0]], vec![vec![0, NO_PREIMAGE, NO_PREIMAGE]],
+        );
+        let inr = Embedding::make(
+            right, Arc::clone(&tip), vec![vec![1]], vec![vec![NO_PREIMAGE, 0, NO_PREIMAGE]],
+        );
+
+        assert!(inl.well_formed());
+        assert!(inr.well_formed());
+        assert!(!Pushout { tip, inl, inr }.well_formed(&f, &g));
+    }
+
+    #[test]
     fn multi_pushout_rejects_extra_identifications() {
         let base = Arc::new(Ogposet::point());
-        let extension = Arc::new(Ogposet::from_faces(
-            vec![vec![vec![]; 2], vec![vec![0]]],
-            vec![vec![vec![]; 2], vec![vec![1]]],
-        ));
+        let extension = arrow();
         let into_base = Embedding::id(Arc::clone(&base));
         let into_ext = Embedding::make(
             Arc::clone(&base), Arc::clone(&extension), vec![vec![0]],
