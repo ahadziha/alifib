@@ -41,6 +41,84 @@ pub(super) struct MultiPushout {
     pub(super) inrs: Vec<Embedding>,
 }
 
+impl Span<'_> {
+    /// Check the inclusions, their common domain and the base endpoint.
+    pub(super) fn well_formed(&self, base: &Arc<Ogposet>) -> bool {
+        self.has_expected_endpoints(base)
+            && self.into_base.well_formed()
+            && self.into_ext.well_formed()
+    }
+
+    fn has_expected_endpoints(&self, base: &Arc<Ogposet>) -> bool {
+        Arc::ptr_eq(&self.into_base.cod, base)
+            && Ogposet::equal(&self.into_base.dom, &self.into_ext.dom)
+    }
+}
+
+impl Pushout {
+    /// Check that the result identifies exactly the images of the common domain.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn well_formed(&self, f: &Embedding, g: &Embedding) -> bool {
+        let spans = [Span { into_base: f, into_ext: g }];
+        spans[0].well_formed(&f.cod) && self.inl.well_formed() && self.inr.well_formed()
+            && cell_pushout_well_formed(&f.cod, &spans, &self.tip, &self.inl, std::slice::from_ref(&self.inr))
+    }
+}
+
+impl MultiPushout {
+    /// Check that the result attaches each extension along its specified span.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn well_formed(&self, base: &Arc<Ogposet>, spans: &[Span]) -> bool {
+        spans.iter().all(|span| span.well_formed(base))
+            && self.inl.well_formed()
+            && self.inrs.iter().all(Embedding::well_formed)
+            && cell_pushout_well_formed(base, spans, &self.tip, &self.inl, &self.inrs)
+    }
+}
+
+/// Check the gluing equations and coverage, assuming the embeddings are valid.
+fn cell_pushout_well_formed(
+    base: &Arc<Ogposet>, spans: &[Span], tip: &Arc<Ogposet>, inl: &Embedding, inrs: &[Embedding],
+) -> bool {
+    if !Arc::ptr_eq(&inl.dom, base) || !Arc::ptr_eq(&inl.cod, tip) || inrs.len() != spans.len() {
+        return false;
+    }
+    for (span, inr) in spans.iter().zip(inrs) {
+        if !Arc::ptr_eq(&inr.dom, &span.into_ext.cod) || !Arc::ptr_eq(&inr.cod, tip) {
+            return false;
+        }
+        for (dim, (base_row, ext_row)) in span.into_base.map.iter().zip(&span.into_ext.map).enumerate() {
+            for (&base_cell, &ext_cell) in base_row.iter().zip(ext_row) {
+                if inl.map[dim][base_cell] != inr.map[dim][ext_cell] {
+                    return false;
+                }
+            }
+        }
+    }
+
+    for (dim, size) in tip.sizes().into_iter().enumerate() {
+        for cell in 0..size {
+            let base_cell = inl.inv[dim][cell];
+            let mut covered = base_cell != NO_PREIMAGE;
+            for (span, inr) in spans.iter().zip(inrs) {
+                let ext_cell = inr.inv[dim][cell];
+                if ext_cell == NO_PREIMAGE { continue; }
+                if base_cell == NO_PREIMAGE {
+                    if covered { return false; }
+                } else {
+                    let common_cell = span.into_base.inv[dim][base_cell];
+                    if common_cell == NO_PREIMAGE || common_cell != span.into_ext.inv[dim][ext_cell] {
+                        return false;
+                    }
+                }
+                covered = true;
+            }
+            if !covered { return false; }
+        }
+    }
+    true
+}
+
 /// Compute the pushout of `f: A → B` and `g: A → C` along their common domain.
 ///
 /// Uses the larger codomain as the base to minimise the number of new cells.
@@ -70,13 +148,14 @@ pub(super) fn pushout(f: &Embedding, g: &Embedding) -> Pushout {
 /// their common subobject `A_i`.  Returns the tip together with injections
 /// `inl: B → tip` and `inr_i: C_i → tip`.
 pub(super) fn multi_pushout(base: &Arc<Ogposet>, spans: &[Span]) -> MultiPushout {
+    // The embeddings were checked at construction. Check how they are connected here.
+    debug_assert!(spans.iter().all(|span| span.has_expected_endpoints(base)), "malformed multi-pushout span");
     let b_sizes = base.sizes();
 
     let tip_dim_isize = spans.iter()
         .map(|s| s.into_ext.cod.dim)
         .fold(base.dim, |a, b| a.max(b));
-    let tip_dim = if tip_dim_isize < 0 { 0 } else { tip_dim_isize as usize };
-    let levels = tip_dim + 1;
+    let levels = usize::try_from(tip_dim_isize).map_or(0, |dim| dim + 1);
 
     let base_sizes: Vec<usize> = (0..levels).map(|d| {
         b_sizes.get(d).copied().unwrap_or(0)
@@ -158,18 +237,13 @@ pub(super) fn multi_pushout(base: &Arc<Ogposet>, spans: &[Span]) -> MultiPushout
         all_inr_data.push((inr_map, inr_inv));
     }
 
-    let tip = Arc::new(Ogposet::make(
-        tip_dim_isize,
-        tip_faces_in,
-        tip_faces_out,
-        tip_cofaces_in,
-        tip_cofaces_out,
-    ));
+    let tip = Arc::new(if levels == 0 {
+        Ogposet::empty()
+    } else {
+        Ogposet::make(tip_dim_isize, tip_faces_in, tip_faces_out, tip_cofaces_in, tip_cofaces_out)
+    });
 
-    let b_dim = if base.dim < 0 { 0 } else { base.dim as usize };
-    let inl_map: Vec<Vec<usize>> = (0..=b_dim)
-        .map(|d| (0..b_sizes.get(d).copied().unwrap_or(0)).collect())
-        .collect();
+    let inl_map: Vec<Vec<usize>> = b_sizes.iter().map(|&size| (0..size).collect()).collect();
     let inl_inv: Vec<Vec<usize>> = (0..levels).map(|d| {
         let mut arr = vec![NO_PREIMAGE; total_sizes[d]];
         for i in 0..base_sizes[d].min(total_sizes[d]) {
@@ -185,6 +259,10 @@ pub(super) fn multi_pushout(base: &Arc<Ogposet>, spans: &[Span]) -> MultiPushout
         })
         .collect();
 
+    debug_assert!(
+        cell_pushout_well_formed(base, spans, &tip, &inl, &inrs),
+        "constructed a malformed multi-pushout",
+    );
     MultiPushout { tip, inl, inrs }
 }
 
@@ -200,4 +278,56 @@ fn alloc_face_arrays(base: &[Vec<IntSet>], total_sizes: &[usize]) -> Vec<Vec<Int
         }
         arr
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pushout_handles_empty_bases_and_extensions() {
+        let empty = Arc::new(Ogposet::empty());
+        let id = Embedding::id(Arc::clone(&empty));
+        let empty_result = pushout(&id, &id);
+        assert!(empty_result.well_formed(&id, &id));
+        assert!(empty_result.tip.is_normal());
+        assert_eq!(empty_result.tip.dim, -1);
+
+        let point = Arc::new(Ogposet::point());
+        let inclusion = Embedding::empty(Arc::clone(&point));
+        let result = pushout(&id, &inclusion);
+        assert!(result.well_formed(&id, &inclusion));
+        assert!(Ogposet::equal(&result.tip, &point));
+        assert!(result.inl.map.is_empty());
+        assert_eq!(result.inl.inv, vec![vec![NO_PREIMAGE]]);
+    }
+
+    #[test]
+    fn multi_pushout_rejects_extra_identifications() {
+        let base = Arc::new(Ogposet::point());
+        let extension = Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 2], vec![vec![0]]],
+            vec![vec![vec![]; 2], vec![vec![1]]],
+        ));
+        let into_base = Embedding::id(Arc::clone(&base));
+        let into_ext = Embedding::make(
+            Arc::clone(&base), Arc::clone(&extension), vec![vec![0]],
+            vec![vec![0, NO_PREIMAGE], vec![NO_PREIMAGE]],
+        );
+        let spans = [
+            Span { into_base: &into_base, into_ext: &into_ext },
+            Span { into_base: &into_base, into_ext: &into_ext },
+        ];
+        let result = multi_pushout(&base, &spans);
+        assert!(result.well_formed(&base, &spans));
+        assert_eq!(result.tip.sizes(), vec![3, 2]);
+
+        // Both span equations still hold when the extensions are collapsed onto each other.
+        let overidentified = MultiPushout {
+            tip: Arc::clone(&extension),
+            inl: into_ext.clone(),
+            inrs: vec![Embedding::id(extension); 2],
+        };
+        assert!(!overidentified.well_formed(&base, &spans));
+    }
 }
