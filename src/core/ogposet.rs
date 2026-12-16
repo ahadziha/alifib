@@ -741,11 +741,12 @@ fn traverse_signed_boundary(
     traverse_stack(g, &sizes, &map_sizes, stack, true)
 }
 
-/// Find a shape isomorphism from `u` to `v`, or return an error if none exists.
+/// Find a shape isomorphism from `u` to `v`. If either shape is a molecule,
+/// `Err` rules out an isomorphism. Otherwise traversal can fail even for
+/// isomorphic shapes.
 ///
-/// The algorithm normalises both shapes and checks that their canonical forms
-/// are structurally equal.  If so, the isomorphism is recovered by composing
-/// the normalisation embedding of `u` with the inverse of `v`'s.
+/// When the normal forms agree, map each cell of `u` to the cell of `v`
+/// with the same traversal index in its dimension.
 pub(super) fn find_isomorphism(u: &Arc<Ogposet>, v: &Arc<Ogposet>) -> Result<Embedding, Error> {
     let failure = |msg: &str| Err(Error::new(msg));
 
