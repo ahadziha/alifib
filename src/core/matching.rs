@@ -994,6 +994,11 @@ mod tests {
             assert_eq!(matches.len(), 2, "expected 2 matches of beta in alpha alpha alpha");
             for m in &matches {
                 assert_eq!(m.step.top_dim(), target.top_dim() + 1);
+                assert!(m.step.shape.is_globular());
+                for sign in [Sign::Input, Sign::Output] {
+                    let boundary = Diagram::boundary_normal(sign, target.top_dim(), &m.step).unwrap();
+                    assert!(boundary.shape.is_globular());
+                }
             }
         }
 

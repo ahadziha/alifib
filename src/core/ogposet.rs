@@ -272,6 +272,39 @@ impl Ogposet {
         (0..n).all(|k| self.maximal(k).is_empty())
     }
 
+    /// Check that taking a lower signed boundary of either higher boundary
+    /// gives the same subset as taking it directly in this ogposet.
+    /// Assumes valid incidence tables.
+    #[cfg(test)]
+    pub(super) fn is_globular(self: &Arc<Self>) -> bool {
+        if self.dim < 2 {
+            return true;
+        }
+
+        let signs = [Sign::Input, Sign::Output];
+        let boundaries: Vec<_> = (0..self.dim as usize)
+            .map(|k| signs.map(|sign| boundary(sign, k, self).1))
+            .collect();
+
+        for (n, higher_boundaries) in boundaries.iter().enumerate().skip(1) {
+            for higher in higher_boundaries {
+                for (k, lower_boundaries) in boundaries[..n].iter().enumerate() {
+                    for (sign, direct) in signs.into_iter().zip(lower_boundaries) {
+                        let (_, nested) = boundary(sign, k, &higher.dom);
+                        let composite = nested.then(higher);
+                        // Compare membership in the original ogposet by rank and cell index.
+                        let nested_image = composite.inv.iter().flatten().map(|&i| i != NO_PREIMAGE);
+                        let direct_image = direct.inv.iter().flatten().map(|&i| i != NO_PREIMAGE);
+                        if nested_image.ne(direct_image) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Test roundness of a molecule, assuming globularity. At each dimension
     /// below the top, the input and output interiors must be disjoint.
     pub fn is_round(&self) -> bool {
@@ -826,6 +859,18 @@ mod tests {
     }
 
     #[test]
+    fn globularity_compares_boundaries_in_the_original_ogposet() {
+        // A 2-cell between the consecutive arrows 0 → 1 and 1 → 2.
+        let shape = Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 3], vec![vec![0], vec![1]], vec![vec![0]]],
+            vec![vec![vec![]; 3], vec![vec![1], vec![2]], vec![vec![1]]],
+        ));
+
+        assert!(shape.well_formed());
+        assert!(!shape.is_globular());
+    }
+
+    #[test]
     fn equal_table_isomorphism_has_the_requested_codomain() {
         let u = graph(2, &[(1, 0)]);
         let v = Arc::new((*u).clone());
@@ -844,6 +889,7 @@ mod tests {
         let two_sources = graph(3, &[(0, 2), (1, 2)]);
         let two_input_cofaces = graph(3, &[(0, 1), (0, 2)]);
         for candidate in [two_sources, two_input_cofaces] {
+            assert!(candidate.is_globular());
             assert!(normalisation(&candidate).is_err());
             assert!(find_isomorphism(&path, &candidate).is_err());
         }
@@ -947,6 +993,9 @@ mod tests {
         let disk = globe("a", globe("f", point));
         let pair = Diagram::paste(0, &disk, &disk).unwrap();
         let g = &pair.shape;
+
+        assert!(disk.shape.is_globular());
+        assert!(g.is_globular());
 
         // The shared vertex is interior to the paste and extremal in each disk.
         assert_eq!(signed_k_boundary_of_cell(g, Sign::Output, 0, 2, 0), vec![1]);
