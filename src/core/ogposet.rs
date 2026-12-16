@@ -405,11 +405,7 @@ fn remap_adjacency(
 /// The boundary may have dimension less than `k` or be empty.
 /// If `k >= g.dim` the result is `g` itself with an identity embedding.
 pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>, Embedding) {
-    if g.dim < 0 {
-        return (Arc::new(Ogposet::empty()), Embedding::empty(Arc::clone(g)));
-    }
-    let gd = g.dim as usize;
-    if k >= gd {
+    if g.dim < 0 || k >= g.dim as usize {
         return (Arc::clone(g), Embedding::id(Arc::clone(g)));
     }
 
@@ -1059,6 +1055,18 @@ mod tests {
         assert!(Ogposet::equal(&sub, &graph(2, &[(0, 1)])));
         assert_eq!(embedding.map, vec![vec![1, 2], vec![1]]);
         assert_eq!(embedding.inv, vec![vec![NO_PREIMAGE, 0, 1], vec![NO_PREIMAGE, 0]]);
+    }
+
+    #[test]
+    fn boundary_of_empty_ogposet_is_the_identity() {
+        let empty = Arc::new(Ogposet::empty());
+        for sign in [Sign::Input, Sign::Output, Sign::Both] {
+            let (shape, emb) = boundary(sign, 0, &empty);
+            assert!(Arc::ptr_eq(&shape, &empty));
+            assert!(Arc::ptr_eq(&emb.dom, &empty));
+            assert!(Arc::ptr_eq(&emb.cod, &empty));
+            assert!(emb.well_formed());
+        }
     }
 
     #[test]
