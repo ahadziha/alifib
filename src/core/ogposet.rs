@@ -271,6 +271,7 @@ fn remap_adjacency(
 /// Extract the sub-ogposet on the sign-side boundary of `g` up to dimension `k`.
 ///
 /// Returns the boundary sub-ogposet together with its embedding into `g`.
+/// The boundary may have dimension less than `k` or be empty.
 /// If `k >= g.dim` the result is `g` itself with an identity embedding.
 pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>, Embedding) {
     if g.dim < 0 {
@@ -297,10 +298,7 @@ pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>,
         next_idx[j] += 1;
     };
 
-    let extremal_k = g.extremal(sign, k);
-    // A molecule's signed k-boundary has dimension k for k below the top.
-    debug_assert!(!extremal_k.is_empty(), "expected a k-dimensional boundary");
-    for i in extremal_k {
+    for i in g.extremal(sign, k) {
         insert_f(k, i, &mut forward, &mut inv_dom, &mut next_idx);
     }
 
@@ -322,19 +320,20 @@ pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>,
         }
     }
 
-    let faces_in    = remap_adjacency(dims_b, &forward, &inv_dom, -1, &g.faces_in);
-    let faces_out   = remap_adjacency(dims_b, &forward, &inv_dom, -1, &g.faces_out);
-    let cofaces_in  = remap_adjacency(dims_b, &forward, &inv_dom,  1, &g.cofaces_in);
-    let cofaces_out = remap_adjacency(dims_b, &forward, &inv_dom,  1, &g.cofaces_out);
+    let levels = forward.iter().rposition(|row| !row.is_empty()).map_or(0, |d| d + 1);
+    forward.truncate(levels);
+    let sub = Arc::new(if levels == 0 {
+        Ogposet::empty()
+    } else {
+        let faces_in    = remap_adjacency(levels, &forward, &inv_dom, -1, &g.faces_in);
+        let faces_out   = remap_adjacency(levels, &forward, &inv_dom, -1, &g.faces_out);
+        let cofaces_in  = remap_adjacency(levels, &forward, &inv_dom,  1, &g.cofaces_in);
+        let cofaces_out = remap_adjacency(levels, &forward, &inv_dom,  1, &g.cofaces_out);
+        Ogposet::make(levels as isize - 1, faces_in, faces_out, cofaces_in, cofaces_out)
+    });
 
-    let sub = Arc::new(Ogposet::make(k as isize, faces_in, faces_out, cofaces_in, cofaces_out));
-
-    let full_levels = sizes_g.len();
-    let cod_inv: Vec<Vec<usize>> = (0..full_levels).map(|d| {
-        if d < dims_b { inv_dom[d].clone() } else { vec![NO_PREIMAGE; sizes_g[d]] }
-    }).collect();
-
-    let emb = Embedding::make(Arc::clone(&sub), Arc::clone(g), forward, cod_inv);
+    inv_dom.extend(sizes_g[dims_b..].iter().map(|&size| vec![NO_PREIMAGE; size]));
+    let emb = Embedding::make(Arc::clone(&sub), Arc::clone(g), forward, inv_dom);
     (sub, emb)
 }
 
@@ -710,6 +709,41 @@ mod tests {
         assert_eq!(error.message, "no traversal candidate in a proper focus");
         let error = boundary_traverse(Sign::Input, 1, &candidate).unwrap_err();
         assert_eq!(error.message, "no traversal candidate in a proper focus");
+    }
+
+    #[test]
+    fn boundary_can_be_empty() {
+        let cycle = graph(2, &[(0, 1), (1, 0)]);
+        for sign in [Sign::Input, Sign::Output, Sign::Both] {
+            let (shape, emb) = boundary(sign, 0, &cycle);
+            assert_eq!(shape.dim, -1);
+            assert!(Ogposet::equal(&shape, &Ogposet::empty()));
+            assert!(emb.map.is_empty());
+            assert_eq!(emb.inv, vec![vec![NO_PREIMAGE; 2]; 2]);
+        }
+    }
+
+    #[test]
+    fn boundary_keeps_lower_dimensional_maximal_cells() {
+        // Two parallel arrows with a 2-cell in each direction and an isolated vertex.
+        let g = Arc::new(Ogposet::make(
+            2,
+            vec![vec![vec![]; 3], vec![vec![0]; 2], vec![vec![0], vec![1]]],
+            vec![vec![vec![]; 3], vec![vec![1]; 2], vec![vec![1], vec![0]]],
+            vec![vec![vec![0, 1], vec![], vec![]], vec![vec![0], vec![1]], vec![vec![]; 2]],
+            vec![vec![vec![], vec![0, 1], vec![]], vec![vec![1], vec![0]], vec![vec![]; 2]],
+        ));
+        for sign in [Sign::Input, Sign::Output, Sign::Both] {
+            let (shape, emb) = boundary(sign, 1, &g);
+            assert_eq!(shape.dim, 0);
+            assert!(Ogposet::equal(&shape, &Ogposet::point()));
+            assert_eq!(emb.map, vec![vec![2]]);
+            assert_eq!(emb.inv, vec![
+                vec![NO_PREIMAGE, NO_PREIMAGE, 0],
+                vec![NO_PREIMAGE; 2],
+                vec![NO_PREIMAGE; 2],
+            ]);
+        }
     }
 
     #[test]
