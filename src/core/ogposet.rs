@@ -48,8 +48,8 @@ pub(crate) enum Sign {
 /// - `cofaces_in[d][p]`  — cells at dimension d+1 that have `p` as an input face
 /// - `cofaces_out[d][p]` — cells at dimension d+1 that have `p` as an output face
 ///
-/// `dim = -1` denotes the empty ogposet.  The `normal` flag records whether
-/// the cells are in canonical traversal order (see [`normalisation`]).
+/// `dim = -1` denotes the empty ogposet. A set `normal` flag certifies the
+/// ordering obtained by traversing from the ogposet's own input extrema.
 #[derive(Debug, Clone)]
 pub struct Ogposet {
     pub(super) dim: isize,
@@ -239,9 +239,11 @@ impl Ogposet {
             return vec![];
         }
         let n = self.faces_in[k].len();
-        (0..n).filter(|&i| {
-            self.cofaces_in[k][i].is_empty() && self.cofaces_out[k][i].is_empty()
-        }).collect()
+        (0..n).filter(|&i| self.is_maximal(k, i)).collect()
+    }
+
+    fn is_maximal(&self, dim: usize, cell: usize) -> bool {
+        self.cofaces_in[dim][cell].is_empty() && self.cofaces_out[dim][cell].is_empty()
     }
 
     /// The smallest k >= -1 such that the ogposet has at most 1 maximal
@@ -470,14 +472,16 @@ pub(super) fn boundary(sign: Sign, k: usize, g: &Arc<Ogposet>) -> (Arc<Ogposet>,
 /// The last stack entry is the current focus. Cells are numbered in each
 /// dimension in the order they are marked.
 ///
-/// Always succeeds if `g` is a molecule and `initial_stack` is well-formed.
-/// May return `Err` otherwise.
+/// Traversal may return `Err` when a non-molecule gives rise to an ambiguous
+/// or stalled focus.
+/// Set `mark_normal` for the stack of input extrema of the traversed subset.
 fn traverse(
     g: &Arc<Ogposet>, initial_stack: Vec<(usize, IntSet)>, mark_normal: bool,
 ) -> Result<(Arc<Ogposet>, Embedding), Error> {
     debug_assert!(g.structure_is_well_formed(), "malformed traversal input");
     if initial_stack.is_empty() || g.dim < 0 {
-        return Ok((Arc::new(Ogposet::empty()), Embedding::empty(Arc::clone(g))));
+        let embedding = Embedding::empty(Arc::clone(g));
+        return Ok((Arc::clone(&embedding.dom), embedding));
     }
     let gd = g.dim as usize;
     let sizes_g = g.sizes();
@@ -502,8 +506,30 @@ fn traverse(
         }
     }
 
-    let map_levels = max_dim + 1;
-    let map_sizes: Vec<usize> = (0..map_levels).map(|d| dc[d].len()).collect();
+    let map_sizes: Vec<usize> = dc.iter().map(BitSet::len).collect();
+    let stack = initial_stack.into_iter().map(|(d, cells)| {
+        let mut focus = BitSet::new(sizes_g.get(d).copied().unwrap_or(0));
+        for cell in cells {
+            focus.insert(cell);
+        }
+        (d, focus)
+    }).collect();
+    traverse_stack(g, &sizes_g, &map_sizes, stack, mark_normal)
+}
+
+/// Mark cells from the given stack and remap their incidences.
+/// `map_sizes` gives the number of cells to mark in each rank.
+/// Cofaces are restricted to the current focus, so the stack can use ambient indices.
+fn traverse_stack(
+    g: &Arc<Ogposet>, sizes_g: &[usize], map_sizes: &[usize], mut stack: Vec<(usize, BitSet)>,
+    mark_normal: bool,
+) -> Result<(Arc<Ogposet>, Embedding), Error> {
+    let map_levels = map_sizes.len();
+    if map_levels == 0 {
+        let embedding = Embedding::empty(Arc::clone(g));
+        return Ok((Arc::clone(&embedding.dom), embedding));
+    }
+
     let mut map: Vec<Vec<usize>> = map_sizes.iter().map(|&n| vec![0usize; n]).collect();
     let mut next_idx = vec![0usize; map_levels];
     let mut inv: Vec<Vec<usize>> = sizes_g.iter().map(|&n| vec![NO_PREIMAGE; n]).collect();
@@ -519,14 +545,6 @@ fn traverse(
         inv[dim][cell] = idx;
         next_idx[dim] += 1;
     }
-
-    // Convert initial_stack to BitSet stack
-    let mut stack: Vec<(usize, BitSet)> = initial_stack.into_iter().map(|(d, cells)| {
-        let univ = sizes_g.get(d).copied().unwrap_or(0);
-        let mut bs = BitSet::new(univ);
-        for &c in &cells { bs.insert(c); }
-        (d, bs)
-    }).collect();
 
     // Reuse scratch BitSets for the set operations performed on every iteration.
     let mut scratch_in = BitSet::new(0);
@@ -620,7 +638,7 @@ fn traverse(
     let cofaces_out = remap_adjacency(map_levels, &map, &inv,  1, &g.cofaces_out);
 
     let dom = Arc::new(Ogposet {
-        dim: max_dim as isize,
+        dim: map_levels as isize - 1,
         faces_in, faces_out, cofaces_in, cofaces_out,
         normal: mark_normal,
     });
@@ -629,8 +647,8 @@ fn traverse(
     Ok((dom, emb))
 }
 
-/// Return a molecule in canonical input-first order and the embedding back
-/// into `g`. Successful traversal alone does not establish that `g` is a molecule.
+/// Reorder `g` by traversing from its input extrema and return the embedding
+/// back into `g`. Return an error if traversal fails.
 pub(super) fn normalisation(g: &Arc<Ogposet>) -> Result<(Arc<Ogposet>, Embedding), Error> {
     if g.is_normal() {
         debug_assert!(g.well_formed(), "ogposet marked normal is malformed");
@@ -648,18 +666,6 @@ fn build_stack_extremal(sign: Sign, g: &Ogposet) -> Vec<(usize, IntSet)> {
     (0..=d).map(|k| (k, g.extremal(sign, k))).rev().collect()
 }
 
-/// Build a traversal stack for the sign-side boundary at `max_dim`: sign-extremal
-/// cells at level `max_dim`, *input*-extremal cells below (the lower levels seed
-/// the canonical input-first order regardless of which side is being taken).
-/// Descending, like [`build_stack_extremal`]: the stack is consumed from the end,
-/// so lower dimensions are processed first.
-fn build_stack_paste(sign: Sign, g: &Ogposet, max_dim: usize) -> Vec<(usize, IntSet)> {
-    (0..=max_dim)
-        .map(|k| (k, g.extremal(if k == max_dim { sign } else { Sign::Input }, k)))
-        .rev()
-        .collect()
-}
-
 /// Traverse the input boundary first, then the output boundary.
 fn build_stack_cell_n(g: &Ogposet) -> Vec<(usize, IntSet)> {
     if g.dim < 0 { return vec![]; }
@@ -673,17 +679,70 @@ fn build_stack_cell_n(g: &Ogposet) -> Vec<(usize, IntSet)> {
     inputs
 }
 
-/// Normalise the signed k-boundary of a molecule `g`. Globularity lets us
-/// seed the traversal with the lower input boundaries of `g`.
+/// Normalise the signed k-boundary of `g`. Return an error if traversal fails.
 /// `Both` traverses the shared boundary used to form a cell from parallel diagrams.
 pub(super) fn boundary_traverse(
     sign: Sign, k: usize, g: &Arc<Ogposet>,
 ) -> Result<(Arc<Ogposet>, Embedding), Error> {
-    let effective_k = if g.dim < 0 { 0 } else { k.min(g.dim as usize) };
     match sign {
-        Sign::Input | Sign::Output => traverse(g, build_stack_paste(sign, g, effective_k), true),
+        Sign::Input | Sign::Output => traverse_signed_boundary(sign, k, g),
         Sign::Both => traverse(g, build_stack_cell_n(g), false),
     }
+}
+
+fn traverse_signed_boundary(
+    sign: Sign, k: usize, g: &Arc<Ogposet>,
+) -> Result<(Arc<Ogposet>, Embedding), Error> {
+    if g.dim < 0 || k >= g.dim as usize {
+        return normalisation(g);
+    }
+
+    debug_assert!(g.structure_is_well_formed(), "malformed traversal input");
+    let sizes = g.sizes();
+    let mut cells = BitSet::new(sizes[k]);
+    let mut faces = BitSet::new(0);
+    let mut output_faces = BitSet::new(sizes[k]);
+    for cell in 0..sizes[k] {
+        if g.is_extremal(sign, k, cell, |cofaces| cofaces.is_empty()) {
+            cells.insert(cell);
+        }
+    }
+
+    let mut stack = Vec::with_capacity(k + 1);
+    let mut map_sizes = Vec::with_capacity(k + 1);
+    // Follow faces down from the signed k-extrema, adding lower maximal cells.
+    for dim in (0..=k).rev() {
+        if dim < k {
+            for cell in 0..sizes[dim] {
+                if g.is_maximal(dim, cell) {
+                    cells.insert(cell);
+                }
+            }
+        }
+        // Seed from input extrema, starting at the highest retained rank.
+        if !cells.is_empty() || !stack.is_empty() {
+            let mut input_extrema = cells.clone();
+            input_extrema.difference_inplace(&output_faces);
+            stack.push((dim, input_extrema));
+            map_sizes.push(cells.len());
+        }
+        if dim > 0 {
+            faces.reset(sizes[dim - 1]);
+            output_faces.reset(sizes[dim - 1]);
+            for cell in cells.iter() {
+                for &face in &g.faces_in[dim][cell] {
+                    faces.insert(face);
+                }
+                for &face in &g.faces_out[dim][cell] {
+                    faces.insert(face);
+                    output_faces.insert(face);
+                }
+            }
+            std::mem::swap(&mut cells, &mut faces);
+        }
+    }
+    map_sizes.reverse();
+    traverse_stack(g, &sizes, &map_sizes, stack, true)
 }
 
 /// Find a shape isomorphism from `u` to `v`, or return an error if none exists.
@@ -818,6 +877,14 @@ mod tests {
         ))
     }
 
+    fn nonglobular_two_cell() -> Arc<Ogposet> {
+        // A 2-cell between the consecutive arrows 0 → 1 and 1 → 2.
+        Arc::new(Ogposet::from_faces(
+            vec![vec![vec![]; 3], vec![vec![0], vec![1]], vec![vec![0]]],
+            vec![vec![vec![]; 3], vec![vec![1], vec![2]], vec![vec![1]]],
+        ))
+    }
+
     #[test]
     fn from_faces_derives_sorted_cofaces() {
         let fork = graph(3, &[(0, 1), (0, 2)]);
@@ -860,14 +927,18 @@ mod tests {
 
     #[test]
     fn globularity_compares_boundaries_in_the_original_ogposet() {
-        // A 2-cell between the consecutive arrows 0 → 1 and 1 → 2.
-        let shape = Arc::new(Ogposet::from_faces(
-            vec![vec![vec![]; 3], vec![vec![0], vec![1]], vec![vec![0]]],
-            vec![vec![vec![]; 3], vec![vec![1], vec![2]], vec![vec![1]]],
-        ));
-
+        let shape = nonglobular_two_cell();
         assert!(shape.well_formed());
         assert!(!shape.is_globular());
+    }
+
+    #[test]
+    fn normalisation_can_mark_a_nonglobular_ogposet_normal() {
+        let (normal, embedding) = normalisation(&nonglobular_two_cell()).unwrap();
+
+        assert!(normal.is_normal());
+        assert!(embedding.well_formed());
+        assert!(!normal.is_globular());
     }
 
     #[test]
@@ -893,6 +964,13 @@ mod tests {
             assert!(normalisation(&candidate).is_err());
             assert!(find_isomorphism(&path, &candidate).is_err());
         }
+    }
+
+    #[test]
+    fn boundary_traversal_rejects_a_boundary_with_two_sources() {
+        let two_sources = graph(3, &[(0, 2), (1, 2)]);
+        let error = boundary_traverse(Sign::Input, 0, &two_sources).unwrap_err();
+        assert_eq!(error.message, "expected a single point in a zero-dimensional focus");
     }
 
     #[test]
@@ -935,12 +1013,49 @@ mod tests {
     }
 
     #[test]
+    fn boundary_traversal_uses_the_extrema_of_the_boundary() {
+        // The 3-cell goes from a ⇒ b to b ⇒ c, where a is 0 → 1 and b and c are 1 → 2.
+        let three_cell = Arc::new(Ogposet::from_faces(
+            vec![
+                vec![vec![]; 3],
+                vec![vec![0], vec![1], vec![1]],
+                vec![vec![0], vec![1]],
+                vec![vec![0]],
+            ],
+            vec![
+                vec![vec![]; 3],
+                vec![vec![1], vec![2], vec![2]],
+                vec![vec![1], vec![2]],
+                vec![vec![1]],
+            ],
+        ));
+        let cases = [
+            (nonglobular_two_cell(), 1, vec![vec![1, 2], vec![1]]),
+            (three_cell, 2, vec![vec![1, 2], vec![1, 2], vec![1]]),
+        ];
+
+        for (shape, k, expected_map) in cases {
+            let (raw, inclusion) = boundary(Sign::Output, k, &shape);
+            let (expected, reorder) = normalisation(&raw).unwrap();
+            let expected_embedding = reorder.then(&inclusion);
+            let (normal, embedding) = boundary_traverse(Sign::Output, k, &shape).unwrap();
+
+            assert_eq!(embedding.map, expected_map);
+            assert!(Ogposet::equal(&normal, &expected));
+            assert_eq!(embedding.map, expected_embedding.map);
+            assert_eq!(embedding.inv, expected_embedding.inv);
+            assert!(normal.is_normal());
+            assert!(embedding.well_formed());
+        }
+    }
+
+    #[test]
     fn traversal_builds_a_closed_subposet_and_embedding() {
         let chain = graph(3, &[(0, 1), (1, 2)]);
-        let (sub, embedding) = traverse(&chain, vec![(1, vec![1])], true).unwrap();
+        let (sub, embedding) = traverse(&chain, vec![(1, vec![1])], false).unwrap();
 
         assert!(embedding.well_formed());
-        assert!(sub.is_normal());
+        assert!(!sub.is_normal());
         assert!(Ogposet::equal(&sub, &graph(2, &[(0, 1)])));
         assert_eq!(embedding.map, vec![vec![1, 2], vec![1]]);
         assert_eq!(embedding.inv, vec![vec![NO_PREIMAGE, 0, 1], vec![NO_PREIMAGE, 0]]);
@@ -956,6 +1071,12 @@ mod tests {
             assert!(Ogposet::equal(&shape, &Ogposet::empty()));
             assert!(emb.map.is_empty());
             assert_eq!(emb.inv, vec![vec![NO_PREIMAGE; 2]; 2]);
+        }
+        for sign in [Sign::Input, Sign::Output] {
+            let (shape, emb) = boundary_traverse(sign, 0, &cycle).unwrap();
+            assert!(Ogposet::equal(&shape, &Ogposet::empty()));
+            assert!(shape.is_normal());
+            assert!(emb.well_formed());
         }
     }
 
@@ -977,6 +1098,13 @@ mod tests {
                 vec![NO_PREIMAGE; 2],
                 vec![NO_PREIMAGE; 2],
             ]);
+        }
+        for sign in [Sign::Input, Sign::Output] {
+            let (shape, emb) = boundary_traverse(sign, 1, &g).unwrap();
+            assert!(Ogposet::equal(&shape, &Ogposet::point()));
+            assert_eq!(emb.map, vec![vec![2]]);
+            assert!(shape.is_normal());
+            assert!(emb.well_formed());
         }
     }
 
